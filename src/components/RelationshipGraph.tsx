@@ -70,6 +70,7 @@ export function RelationshipGraph({ heroineName, heroineAvatar, characters, rela
   const pinch = useRef<{ dist: number; scale: number } | null>(null);
   const moved = useRef(false);
   const [cam, setCam] = useState({ x: 0, y: 0, scale: 1 });
+  const [graphError, setGraphError] = useState("");
   const [draft, setDraft] = useState({
     fromId: "heroine",
     toId: characters[0]?.id ?? "",
@@ -199,6 +200,7 @@ export function RelationshipGraph({ heroineName, heroineAvatar, characters, rela
         </div>
       </div>
       <aside className="graph-side">
+        {graphError ? <p className="error-text">{graphError}</p> : null}
         <div className="legend">
           {REL_TYPES.map((item) => (
             <span key={item.id}>
@@ -245,9 +247,12 @@ export function RelationshipGraph({ heroineName, heroineAvatar, characters, rela
                 type="button"
                 className="btn"
                 onClick={() =>
-                  void onSave(selectedRel).then(() => {
-                    setSelectedRel(null);
-                  })
+                  void onSave(selectedRel)
+                    .then(() => {
+                      setGraphError("");
+                      setSelectedRel(null);
+                    })
+                    .catch((err: unknown) => setGraphError(err instanceof Error ? err.message : "保存失败"))
                 }
               >
                 保存
@@ -256,9 +261,12 @@ export function RelationshipGraph({ heroineName, heroineAvatar, characters, rela
                 type="button"
                 className="btn danger"
                 onClick={() =>
-                  void onDelete(selectedRel.id).then(() => {
-                    setSelectedRel(null);
-                  })
+                  void onDelete(selectedRel.id)
+                    .then(() => {
+                      setGraphError("");
+                      setSelectedRel(null);
+                    })
+                    .catch((err: unknown) => setGraphError(err instanceof Error ? err.message : "删除失败"))
                 }
               >
                 删除
@@ -305,7 +313,12 @@ export function RelationshipGraph({ heroineName, heroineAvatar, characters, rela
               type="button"
               className="btn"
               onClick={() =>
-                void onSave(draft).then(() => setDraft({ ...draft, label: "", attitude: "" }))
+                void onSave(draft)
+                  .then(() => {
+                    setGraphError("");
+                    setDraft({ ...draft, label: "", attitude: "" });
+                  })
+                  .catch((err: unknown) => setGraphError(err instanceof Error ? err.message : "添加失败"))
               }
             >
               添加关系

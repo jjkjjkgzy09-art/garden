@@ -143,6 +143,7 @@ export function TheaterApp() {
   const [streaming, setStreaming] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
   const [faction, setFaction] = useState("全部");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -172,7 +173,11 @@ export function TheaterApp() {
     setScript(data.script);
     const nextRoom = roomId || data.script.rooms[0]?.id;
     if (nextRoom) await openRoom(nextRoom);
-    else setBundle(null);
+    else {
+      setBundle(null);
+      setSheet("workshop");
+      flash("这个剧本还没有剧组，先完善内容，再回到剧本库新建剧组");
+    }
   }
 
   async function openRoom(id: string) {
@@ -268,6 +273,21 @@ export function TheaterApp() {
     setBundle(data);
   }
 
+  function flash(text: string) {
+    setNotice(text);
+    window.setTimeout(() => setNotice((current) => (current === text ? "" : current)), 2200);
+  }
+
+  async function guard(action: () => Promise<void>, ok?: string) {
+    setError("");
+    try {
+      await action();
+      if (ok) flash(ok);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "操作失败");
+    }
+  }
+
   function goBack() {
     if (sheet === "cast" || sheet === "graph" || sheet === "memory" || sheet === "room" || sheet === "workshop" || sheet === "settings") {
       setSheet("more");
@@ -308,6 +328,7 @@ export function TheaterApp() {
       ) : null}
 
       {error ? <p className="toast">{error}</p> : null}
+      {!error && notice ? <p className="notice">{notice}</p> : null}
 
       <div className="layout">
         <main className="stage">
@@ -330,13 +351,14 @@ export function TheaterApp() {
                         type="button"
                         className="btn"
                         onClick={() =>
-                          void api(`/api/messages/${message.id}`, {
-                            method: "PATCH",
-                            body: JSON.stringify({ content: editText }),
-                          }).then(() => {
+                          void guard(async () => {
+                            await api(`/api/messages/${message.id}`, {
+                              method: "PATCH",
+                              body: JSON.stringify({ content: editText }),
+                            });
                             setEditingId(null);
-                            return openRoom(bundle.room.id);
-                          })
+                            await openRoom(bundle.room.id);
+                          }, "已保存")
                         }
                       >
                         保存
@@ -365,10 +387,13 @@ export function TheaterApp() {
                     <button
                       type="button"
                       onClick={() =>
-                        void api(`/api/rooms/${bundle.room.id}/rewind`, {
-                          method: "POST",
-                          body: JSON.stringify({ messageId: message.id }),
-                        }).then(() => openRoom(bundle.room.id))
+                        void guard(async () => {
+                          await api(`/api/rooms/${bundle.room.id}/rewind`, {
+                            method: "POST",
+                            body: JSON.stringify({ messageId: message.id }),
+                          });
+                          await openRoom(bundle.room.id);
+                        })
                       }
                     >
                       回退至此
@@ -376,10 +401,11 @@ export function TheaterApp() {
                     <button
                       type="button"
                       onClick={() =>
-                        void api<{ id: string }>(`/api/rooms/${bundle.room.id}/branch`, {
-                          method: "POST",
-                          body: JSON.stringify({ messageId: message.id }),
-                        }).then(async (data) => {
+                        void guard(async () => {
+                          const data = await api<{ id: string }>(`/api/rooms/${bundle.room.id}/branch`, {
+                            method: "POST",
+                            body: JSON.stringify({ messageId: message.id }),
+                          });
                           if (script) await openScript(script.id, data.id);
                         })
                       }
@@ -450,13 +476,12 @@ export function TheaterApp() {
                 type="button"
                 className="btn"
                 onClick={() =>
-                  void api<{ id: string }>("/api/scripts", { method: "POST", body: JSON.stringify({ title: "新剧本" }) }).then(
-                    async (data) => {
-                      await refreshScripts();
-                      await openScript(data.id);
-                      setSheet("workshop");
-                    },
-                  )
+                  void guard(async () => {
+                    const data = await api<{ id: string }>("/api/scripts", { method: "POST", body: JSON.stringify({ title: "新剧本" }) });
+                    await refreshScripts();
+                    await openScript(data.id);
+                    setSheet("workshop");
+                  })
                 }
               >
                 新建剧本
@@ -470,7 +495,8 @@ export function TheaterApp() {
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (!file) return;
-                    void file.text().then(async (text) => {
+                    void guard(async () => {
+                      const text = await file.text();
                       const data = await api<{ id: string }>("/api/scripts/import", { method: "POST", body: text });
                       await refreshScripts();
                       await openScript(data.id);
@@ -486,7 +512,7 @@ export function TheaterApp() {
                   key={item.id}
                   type="button"
                   className={`script-card ${script?.id === item.id ? "active" : ""}`}
-                  onClick={() => void openScript(item.id)}
+                  onClick={() => void guard(() => openScript(item.id))}
                 >
                   {item.coverImage ? <img src={item.coverImage} alt="" /> : <i style={{ background: item.coverColor }} />}
                   <span>
@@ -507,7 +533,7 @@ export function TheaterApp() {
                       key={room.id}
                       type="button"
                       className={`room-item ${bundle?.room.id === room.id ? "active" : ""}`}
-                      onClick={() => void openRoom(room.id)}
+                      onClick={() => void guard(() => openRoom(room.id))}
                     >
                       {room.name}
                     </button>
@@ -517,10 +543,11 @@ export function TheaterApp() {
                   type="button"
                   className="btn ghost block"
                   onClick={() =>
-                    void api<{ id: string }>(`/api/scripts/${script.id}/rooms`, {
-                      method: "POST",
-                      body: JSON.stringify({ name: `剧组 ${script.rooms.length + 1}` }),
-                    }).then(async (data) => {
+                    void guard(async () => {
+                      const data = await api<{ id: string }>(`/api/scripts/${script.id}/rooms`, {
+                        method: "POST",
+                        body: JSON.stringify({ name: `剧组 ${script.rooms.length + 1}` }),
+                      });
                       await openScript(script.id, data.id);
                       await refreshScripts();
                     })
@@ -576,11 +603,13 @@ export function TheaterApp() {
                           on={on}
                           label={on ? `${character.name} 在场` : `${character.name} 退场`}
                           onToggle={() =>
-                            void saveRoom({
-                              onStageIds: on
-                                ? bundle.room.onStageIds.filter((id) => id !== character.id)
-                                : [...bundle.room.onStageIds, character.id],
-                            })
+                            void guard(() =>
+                              saveRoom({
+                                onStageIds: on
+                                  ? bundle.room.onStageIds.filter((id) => id !== character.id)
+                                  : [...bundle.room.onStageIds, character.id],
+                              }),
+                            )
                           }
                         />
                       </div>
@@ -634,7 +663,15 @@ export function TheaterApp() {
                 <span className="chev">›</span>
               </button>
             </div>
-            <button type="button" className="btn ghost block" disabled={busy || !bundle} onClick={() => void runChat("regenerate")}>
+            <button
+              type="button"
+              className="btn ghost block"
+              disabled={busy || !bundle}
+              onClick={() => {
+                setSheet(null);
+                void runChat("regenerate");
+              }}
+            >
               重写上一幕
             </button>
           </div>
@@ -674,11 +711,15 @@ export function TheaterApp() {
               type="button"
               className="btn block"
               onClick={() =>
-                void saveRoom({
-                  memoryEvents: bundle.room.memoryEvents,
-                  memoryRelations: bundle.room.memoryRelations,
-                  memoryForeshadow: bundle.room.memoryForeshadow,
-                })
+                void guard(
+                  () =>
+                    saveRoom({
+                      memoryEvents: bundle.room.memoryEvents,
+                      memoryRelations: bundle.room.memoryRelations,
+                      memoryForeshadow: bundle.room.memoryForeshadow,
+                    }),
+                  "记忆已保存",
+                )
               }
             >
               保存记忆
@@ -686,7 +727,12 @@ export function TheaterApp() {
             <button
               type="button"
               className="btn ghost block"
-              onClick={() => void api<Bundle>(`/api/rooms/${bundle.room.id}/memory`, { method: "POST" }).then((data) => setBundle(data))}
+              onClick={() =>
+                void guard(async () => {
+                  const data = await api<Bundle>(`/api/rooms/${bundle.room.id}/memory`, { method: "POST" });
+                  setBundle(data);
+                }, "剧情记忆与关系已更新")
+              }
             >
               AI 更新剧情记忆与关系
             </button>
@@ -791,17 +837,21 @@ export function TheaterApp() {
             <button
               type="button"
               className="btn block"
-              onClick={() =>
-                void saveRoom({
-                  heroineName: bundle.room.heroineName,
-                  heroineIdentity: bundle.room.heroineIdentity,
-                  heroinePersonality: bundle.room.heroinePersonality,
-                  heroineGoals: bundle.room.heroineGoals,
-                  sceneNote: bundle.room.sceneNote,
-                  worldbuilding: bundle.room.worldbuilding,
-                  writingStyle: bundle.room.writingStyle,
-                })
-              }
+                onClick={() =>
+                  void guard(
+                    () =>
+                      saveRoom({
+                        heroineName: bundle.room.heroineName,
+                        heroineIdentity: bundle.room.heroineIdentity,
+                        heroinePersonality: bundle.room.heroinePersonality,
+                        heroineGoals: bundle.room.heroineGoals,
+                        sceneNote: bundle.room.sceneNote,
+                        worldbuilding: bundle.room.worldbuilding,
+                        writingStyle: bundle.room.writingStyle,
+                      }),
+                    "设定已保存",
+                  )
+                }
             >
               保存设定
             </button>
@@ -856,10 +906,13 @@ export function TheaterApp() {
               type="button"
               className="btn block"
               onClick={() =>
-                void api(`/api/scripts/${script.id}`, {
-                  method: "PATCH",
-                  body: JSON.stringify(script),
-                }).then(() => openScript(script.id, bundle?.room.id))
+                void guard(async () => {
+                  await api(`/api/scripts/${script.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify(script),
+                  });
+                  await openScript(script.id, bundle?.room.id);
+                }, "剧本已保存")
               }
             >
               保存剧本
@@ -873,10 +926,11 @@ export function TheaterApp() {
                 type="button"
                 className="list-row"
                 onClick={() =>
-                  void api<{ id: string }>(`/api/scripts/${script.id}/duplicate`, { method: "POST" }).then(async (data) => {
+                  void guard(async () => {
+                    const data = await api<{ id: string }>(`/api/scripts/${script.id}/duplicate`, { method: "POST" });
                     await refreshScripts();
                     await openScript(data.id);
-                  })
+                  }, "已复制剧本")
                 }
               >
                 <span>复制剧本</span>
@@ -886,7 +940,8 @@ export function TheaterApp() {
                 type="button"
                 className="list-row"
                 onClick={() =>
-                  void api(`/api/scripts/${script.id}`, { method: "DELETE" }).then(async () => {
+                  void guard(async () => {
+                    await api(`/api/scripts/${script.id}`, { method: "DELETE" });
                     const list = await refreshScripts();
                     if (list[0]) await openScript(list[0].id);
                     else {
@@ -921,10 +976,20 @@ export function TheaterApp() {
                       className="text-btn"
                       disabled={index === 0}
                       onClick={() =>
-                        void api(`/api/characters/${character.id}`, {
-                          method: "PATCH",
-                          body: JSON.stringify({ sortOrder: character.sortOrder - 1 }),
-                        }).then(() => openScript(script.id, bundle?.room.id))
+                        void guard(async () => {
+                          const previous = script.characters[index - 1];
+                          const currentOrder = character.sortOrder === previous.sortOrder ? index : character.sortOrder;
+                          const previousOrder = character.sortOrder === previous.sortOrder ? index - 1 : previous.sortOrder;
+                          await api(`/api/characters/${character.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ sortOrder: previousOrder }),
+                          });
+                          await api(`/api/characters/${previous.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ sortOrder: currentOrder }),
+                          });
+                          await openScript(script.id, bundle?.room.id);
+                        })
                       }
                     >
                       上移
@@ -1049,46 +1114,58 @@ export function TheaterApp() {
                 className="btn block"
                 onClick={() => {
                   if (editingCharacter) {
-                    void api(`/api/characters/${editingCharacter.id}`, { method: "PATCH", body: JSON.stringify(editingCharacter) }).then(() => {
+                    void guard(async () => {
+                      await api(`/api/characters/${editingCharacter.id}`, { method: "PATCH", body: JSON.stringify(editingCharacter) });
                       setEditingCharacter(null);
-                      return openScript(script.id, bundle?.room.id);
-                    });
+                      await openScript(script.id, bundle?.room.id);
+                    }, "角色已保存");
                   } else {
-                    void api(`/api/scripts/${script.id}/characters`, { method: "POST", body: JSON.stringify(characterDraft) }).then(() => {
+                    void guard(async () => {
+                      if (!characterDraft.name.trim()) throw new Error("请填写角色姓名");
+                      await api(`/api/scripts/${script.id}/characters`, { method: "POST", body: JSON.stringify(characterDraft) });
                       setCharacterDraft(emptyCharacter);
-                      return openScript(script.id, bundle?.room.id);
-                    });
+                      await openScript(script.id, bundle?.room.id);
+                    }, "角色已添加");
                   }
                 }}
               >
                 {editingCharacter ? "保存角色" : "添加角色"}
               </button>
               {editingCharacter ? (
-                <button
-                  type="button"
-                  className="btn danger block"
-                  onClick={() =>
-                    void api(`/api/characters/${editingCharacter.id}`, { method: "DELETE" }).then(() => {
-                      setEditingCharacter(null);
-                      return openScript(script.id, bundle?.room.id);
-                    })
-                  }
-                >
-                  删除角色
-                </button>
+                <>
+                  <button type="button" className="btn ghost block" onClick={() => setEditingCharacter(null)}>
+                    取消编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger block"
+                    onClick={() =>
+                      void guard(async () => {
+                        await api(`/api/characters/${editingCharacter.id}`, { method: "DELETE" });
+                        setEditingCharacter(null);
+                        await openScript(script.id, bundle?.room.id);
+                      }, "角色已删除")
+                    }
+                  >
+                    删除角色
+                  </button>
+                </>
               ) : null}
               <textarea className="area" rows={3} placeholder="批量添加：每行一个姓名" value={batchNames} onChange={(e) => setBatchNames(e.target.value)} />
               <button
                 type="button"
                 className="btn ghost block"
                 onClick={() =>
-                  void api(`/api/scripts/${script.id}/characters`, {
-                    method: "POST",
-                    body: JSON.stringify({ names: batchNames.split("\n") }),
-                  }).then(() => {
+                  void guard(async () => {
+                    const names = batchNames.split("\n").map((name) => name.trim()).filter(Boolean);
+                    if (names.length === 0) throw new Error("请填写角色姓名");
+                    await api(`/api/scripts/${script.id}/characters`, {
+                      method: "POST",
+                      body: JSON.stringify({ names }),
+                    });
                     setBatchNames("");
-                    return openScript(script.id, bundle?.room.id);
-                  })
+                    await openScript(script.id, bundle?.room.id);
+                  }, "角色已添加")
                 }
               >
                 批量添加
@@ -1162,15 +1239,16 @@ export function TheaterApp() {
             <button
               type="button"
               className="btn block"
-              onClick={() =>
-                void api<SettingsPublic>("/api/settings", {
-                  method: "PUT",
-                  body: JSON.stringify({ ...settings, apiKey: apiKeyInput }),
-                }).then((data) => {
-                  setSettings(data);
-                  setApiKeyInput("");
-                })
-              }
+                onClick={() =>
+                  void guard(async () => {
+                    const data = await api<SettingsPublic>("/api/settings", {
+                      method: "PUT",
+                      body: JSON.stringify({ ...settings, apiKey: apiKeyInput }),
+                    });
+                    setSettings(data);
+                    setApiKeyInput("");
+                  }, "API 设置已保存")
+                }
             >
               保存
             </button>

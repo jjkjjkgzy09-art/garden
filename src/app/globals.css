@@ -18,12 +18,12 @@ html, body {
   min-height: 100%;
   max-width: 100%;
   overflow-x: hidden;
-  background: var(--bg);
+  background: #efeff1;
   color: var(--text);
 }
 body {
   font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
-  background: var(--bg);
+  background: #efeff1;
 }
 button, input, textarea, select { font: inherit; color: inherit; font-size: 16px; }
 button { cursor: pointer; }
@@ -32,14 +32,20 @@ a { color: inherit; text-decoration: none; }
 
 .theater {
   position: relative;
+  width: 100%;
+  max-width: 430px;
+  margin: 0 auto;
+  min-height: 100dvh;
   height: 100svh;
   height: var(--app-h, 100dvh);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  border-left: 1px solid rgba(28, 28, 30, 0.06);
+  border-right: 1px solid rgba(28, 28, 30, 0.06);
 }
-.stage-bg, .stage-dim { position: fixed; inset: -24px; z-index: 0; pointer-events: none; }
+.stage-bg, .stage-dim { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .stage-bg { background-size: cover; background-position: center; transform: scale(1.04); }
 .stage-dim { background: rgba(247, 247, 248, 0.82); backdrop-filter: blur(18px); }
 
@@ -285,7 +291,20 @@ a { color: inherit; text-decoration: none; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .check { display: flex; gap: 8px; align-items: center; min-height: 44px; }
 .error-text, .toast { color: var(--danger); }
-.toast { position: relative; z-index: 9; margin: 0; padding: 0 16px 6px; font-size: 13px; }
+.toast, .notice {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: calc(58px + env(safe-area-inset-top));
+  z-index: 12;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+.notice { color: #1c1c1e; }
 .range { width: 100%; }
 
 .graph-shell { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
@@ -344,17 +363,12 @@ a { color: inherit; text-decoration: none; }
 .rel-chip small { width: 100%; }
 .file-btn { display: inline-flex; align-items: center; justify-content: center; }
 
-@media (min-width: 981px) {
-  .topbar, .page-body, .story, .composer, .page-foot, .toast {
-    padding-left: max(16px, calc(50% - 360px));
-    padding-right: max(16px, calc(50% - 360px));
-  }
-  .graph-stage { height: calc(100dvh - 220px); }
-}
+.graph-node { width: 58px; transform: translate(-50%, -17px); }
+.graph-node .portrait { width: 34px !important; height: 34px !important; }
+.graph-node span { font-size: 11px; }
+.graph-edge-label { display: none; }
 
-@media (max-width: 980px) {
-  .graph-node { width: 58px; transform: translate(-50%, -17px); }
-  .graph-node .portrait { width: 34px !important; height: 34px !important; }
-  .graph-node span { font-size: 11px; }
-  .graph-edge-label { display: none; }
+@media (max-width: 430px) {
+  body { background: var(--bg); }
+  .theater { border-left: 0; border-right: 0; }
 }
