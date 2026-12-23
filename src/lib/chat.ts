@@ -1,10 +1,222 @@
-import { simulateReply, streamLlm, type ChatTurn } from "./llm";
-import { compileDirectorPrompt, recentTranscript } from "./prompt";
-import { addMessage, getRoomBundle, getSettings, updateRoom, upsertRoomRelationship } from "./store";
-import type { Character } from "./types";
+import { completeLlm, explainLlmError, type ChatTurn } from "./llm";
+import {
+  characterPayloadText,
+  chooseSpeakers,
+  compileCharacterPrompt,
+  compileDirectorPrompt,
+  defaultScene,
+  formatDirectorContent,
+  formatSpeechContent,
+  historyForCharacter,
+  historyForDirector,
+  namedCharacterIds,
+  parseCharacterReply,
+  parseDirectorPlan,
+  previewPlan,
+  previewReply,
+  recentTranscript,
+  speechViolations,
+  trimViolations,
+  type CharacterReply,
+  type DirectorPlan,
+} from "./prompt";
+import { withTransaction } from "./db";
+import {
+  addMessage,
+  deleteMessages,
+  findClientMessage,
+  getRoomBundle,
+  getSettings,
+  updateRoom,
+  upsertRoomRelationship,
+} from "./store";
+import type { Character, Message } from "./types";
 
 function sse(data: unknown): string {
   return `data: ${JSON.stringify(data)}\n\n`;
+}
+
+type Bundle = NonNullable<Awaited<ReturnType<typeof getRoomBundle>>>;
+
+type DraftMessage = {
+  role: Message["role"];
+  content: string;
+  speakerId: string;
+  speakerName: string;
+  presentCharacterIds: string[];
+  innerThoughts: string;
+  kind: Message["kind"];
+};
+
+async function askModel(owner: string, messages: ChatTurn[]): Promise<string> {
+  const settings = await getSettings(owner);
+  if (!settings.apiKey) return "";
+  return completeLlm(
+    {
+      baseUrl: settings.baseUrl,
+      apiKey: settings.apiKey,
+      model: settings.model,
+      temperature: settings.temperature,
+      maxTokens: settings.maxTokens,
+    },
+    messages,
+  );
+}
+
+function otherNames(bundle: Bundle, self: Character): string[] {
+  return [
+    "小志",
+    bundle.room.heroineName || bundle.script.heroineName,
+    ...bundle.characters.filter((character) => character.id !== self.id).map((character) => character.name),
+  ].filter(Boolean);
+}
+
+async function buildTurn(input: {
+  owner: string;
+  bundle: Bundle;
+  userText: string;
+  focusIds: string[];
+  extraHistory: Message[];
+}): Promise<DraftMessage[]> {
+  const { bundle } = input;
+  const onStageIds = bundle.room.onStageIds;
+  const namedIds = namedCharacterIds(input.userText, bundle.characters, onStageIds);
+  const speakerIds = chooseSpeakers({
+    characters: bundle.characters,
+    onStageIds,
+    pendingSpeakerIds: bundle.room.pendingSpeakerIds,
+    namedIds,
+    focusIds: input.focusIds,
+  });
+  const allowed = new Set(onStageIds);
+  const fallbackPlan: DirectorPlan = previewPlan({ room: bundle.room, speakerIds });
+  const historyMessages = [...bundle.messages, ...input.extraHistory];
+  let plan = fallbackPlan;
+  const settings = await getSettings(input.owner);
+  if (settings.apiKey) {
+    const raw = await askModel(input.owner, [
+      {
+        role: "system",
+        content: compileDirectorPrompt({
+          script: bundle.script,
+          room: bundle.room,
+          characters: bundle.characters,
+          relationships: bundle.relationships,
+          onStageIds,
+          pendingSpeakerIds: bundle.room.pendingSpeakerIds,
+          namedIds,
+          focusIds: input.focusIds,
+        }),
+      },
+      {
+        role: "user",
+        content: `${historyForDirector(recentTranscript(historyMessages, 30))}\n\n请给出本轮场控安排。`,
+      },
+    ]);
+    plan = parseDirectorPlan(raw, fallbackPlan, allowed);
+  }
+  const forced = chooseSpeakers({
+    characters: bundle.characters,
+    onStageIds,
+    pendingSpeakerIds: bundle.room.pendingSpeakerIds,
+    namedIds,
+    focusIds: plan.speakerIds,
+  });
+  plan = { ...plan, speakerIds: forced.length ? forced : speakerIds, scene: plan.scene || defaultScene(bundle.room) };
+  if (namedIds[0] && plan.speakerIds[0] !== namedIds[0] && onStageIds.includes(namedIds[0])) {
+    plan.speakerIds = [namedIds[0], ...plan.speakerIds.filter((id) => id !== namedIds[0])].slice(
+      0,
+      Math.max(3, bundle.room.pendingSpeakerIds.length),
+    );
+  }
+  for (const pending of bundle.room.pendingSpeakerIds) {
+    if (onStageIds.includes(pending) && !plan.speakerIds.includes(pending)) plan.speakerIds.push(pending);
+  }
+
+  const drafts: DraftMessage[] = [
+    {
+      role: "assistant",
+      content: formatDirectorContent(plan),
+      speakerId: "director",
+      speakerName: "场控",
+      presentCharacterIds: onStageIds,
+      innerThoughts: "",
+      kind: "director",
+    },
+  ];
+
+  const spoken: Message[] = [];
+  for (const speakerId of plan.speakerIds) {
+    const self = bundle.characters.find((character) => character.id === speakerId);
+    if (!self) continue;
+    const visible = historyForCharacter([...historyMessages, ...spoken], self.id, self.name);
+    const prompt = compileCharacterPrompt({
+      script: bundle.script,
+      room: bundle.room,
+      characters: bundle.characters,
+      relationships: bundle.relationships,
+      self,
+    });
+    let reply: CharacterReply = previewReply(self.name, input.userText);
+    if (settings.apiKey) {
+      const payload = characterPayloadText(prompt, visible);
+      const raw = await askModel(input.owner, [
+        { role: "system", content: payload },
+        { role: "user", content: "请只以你自己的身份回应这一轮。" },
+      ]);
+      reply = parseCharacterReply(raw, reply);
+      const names = otherNames(bundle, self);
+      const bad = speechViolations(`${reply.action}\n${reply.speech}`, self.name, names);
+      if (bad.length) {
+        const retry = await askModel(input.owner, [
+          { role: "system", content: payload },
+          {
+            role: "user",
+            content: `上次不合格，因为替这些人说话或行动：${bad.join("、")}。请重写，只写你自己。`,
+          },
+        ]);
+        reply = parseCharacterReply(retry, reply);
+        if (speechViolations(`${reply.action}\n${reply.speech}`, self.name, names).length) {
+          reply = trimViolations(reply, self.name, names);
+        }
+      }
+    }
+    if (!reply.speech && !reply.action) reply = previewReply(self.name, input.userText);
+    const message: Message = {
+      id: `draft-${self.id}`,
+      roomId: bundle.room.id,
+      role: "assistant",
+      content: formatSpeechContent(reply),
+      createdAt: new Date().toISOString(),
+      speakerId: self.id,
+      speakerName: self.name,
+      presentCharacterIds: onStageIds,
+      innerThoughts: reply.innerThoughts,
+      kind: "speech",
+      clientMessageId: "",
+    };
+    spoken.push(message);
+    drafts.push({
+      role: "assistant",
+      content: message.content,
+      speakerId: self.id,
+      speakerName: self.name,
+      presentCharacterIds: onStageIds,
+      innerThoughts: reply.innerThoughts,
+      kind: "speech",
+    });
+  }
+  return drafts;
+}
+
+function lastTurnIds(messages: Message[]): string[] {
+  const ids: string[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.kind === "director" || message.kind === "speech") ids.push(message.id);
+    else break;
+  }
+  return ids.reverse();
 }
 
 export async function runDirector(input: {
@@ -13,87 +225,76 @@ export async function runDirector(input: {
   mode: "continue" | "speak" | "regenerate";
   userText?: string;
   focusIds?: string[];
+  clientMessageId?: string;
 }): Promise<Response> {
   const bundle = await getRoomBundle(input.owner, input.roomId);
   if (!bundle) return Response.json({ error: "剧组不存在" }, { status: 404 });
-  const settings = await getSettings(input.owner);
-  const focus = bundle.characters.filter((c) => (input.focusIds ?? []).includes(c.id));
   const encoder = new TextEncoder();
-
   const stream = new ReadableStream({
     async start(controller) {
       const send = (payload: unknown) => controller.enqueue(encoder.encode(sse(payload)));
       try {
+        let latest = bundle;
+        const extraHistory: Message[] = [];
         if (input.mode === "speak") {
           const text = (input.userText ?? "").trim();
           if (!text) throw new Error("请先写下这一幕");
           if (text.length > 8000) throw new Error("这一段太长了");
-          const userMessage = await addMessage(input.owner, input.roomId, "user", text);
+          const clientMessageId = (input.clientMessageId ?? "").trim().slice(0, 80);
+          const existing = clientMessageId ? await findClientMessage(input.owner, input.roomId, clientMessageId) : null;
+          const userMessage =
+            existing ??
+            (await addMessage(input.owner, input.roomId, "user", text, {
+              speakerId: "heroine",
+              speakerName: "小志",
+              presentCharacterIds: latest.room.onStageIds,
+              kind: "user",
+              clientMessageId,
+            }));
           send({ type: "user", message: userMessage });
-        }
-        if (input.mode === "regenerate") {
-          const last = [...bundle.messages].reverse().find((m) => m.role === "assistant");
-          if (last) {
-            const { sql } = await import("./db");
-            await sql("delete from messages where id = $1 and owner = $2", [last.id, input.owner]);
+          latest = (await getRoomBundle(input.owner, input.roomId)) ?? latest;
+          if (existing) {
+            const index = latest.messages.findIndex((message) => message.id === existing.id);
+            const after = index >= 0 ? latest.messages.slice(index + 1) : [];
+            if (after.some((message) => message.kind === "director" || message.kind === "speech")) {
+              send({ type: "done", messages: after });
+              return;
+            }
           }
         }
-        const latest = await getRoomBundle(input.owner, input.roomId);
-        if (!latest) throw new Error("剧组不存在");
-        const prompt = compileDirectorPrompt({
-          script: latest.script,
-          room: latest.room,
-          characters: latest.characters,
-          relationships: latest.relationships,
-          focusNames: focus.map((c) => c.name),
-          mode: input.mode === "continue" ? "continue" : "speak",
+        const previousTurn = input.mode === "regenerate" ? lastTurnIds(latest.messages) : [];
+        const historyBundle =
+          input.mode === "regenerate"
+            ? { ...latest, messages: latest.messages.filter((message) => !previousTurn.includes(message.id)) }
+            : latest;
+        const drafts = await buildTurn({
+          owner: input.owner,
+          bundle: historyBundle,
+          userText: input.userText ?? "",
+          focusIds: input.focusIds ?? [],
+          extraHistory: input.mode === "speak" ? [] : extraHistory,
         });
-        const history: ChatTurn[] = [
-          { role: "system", content: prompt },
-          ...recentTranscript(latest.messages).map((m) => ({
-            role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
-            content: m.content,
-          })),
-        ];
-        if (input.mode === "continue") {
-          history.push({ role: "user", content: "【导演】继续推进一幕。不要替女主做决定。" });
-        }
-        let full = "";
-        if (!settings.apiKey) {
-          full = simulateReply({
-            heroineName: latest.room.heroineName || latest.script.heroineName,
-            onStageNames: latest.characters.filter((c) => latest.room.onStageIds.includes(c.id)).map((c) => c.name),
-            focusNames: focus.map((c) => c.name),
-            userText: input.userText ?? "",
-            mode: input.mode === "continue" ? "continue" : "speak",
-          });
-          for (const chunk of full.match(/.{1,24}/g) ?? [full]) {
-            send({ type: "delta", text: chunk });
+        const saved: Message[] = [];
+        await withTransaction(async () => {
+          if (input.mode === "regenerate" && previousTurn.length) {
+            await deleteMessages(input.owner, previousTurn);
           }
-        } else {
-          full = await streamLlm(
-            {
-              baseUrl: settings.baseUrl,
-              apiKey: settings.apiKey,
-              model: settings.model,
-              temperature: settings.temperature,
-              maxTokens: settings.maxTokens,
-            },
-            history,
-            (delta) => send({ type: "delta", text: delta }),
-          );
-        }
-        if (!full.trim()) throw new Error("模型没有返回内容");
-        const message = await addMessage(input.owner, input.roomId, "assistant", full.trim());
-        send({ type: "done", message });
+          for (const draft of drafts) {
+            saved.push(await addMessage(input.owner, input.roomId, draft.role, draft.content, draft));
+          }
+          if (latest.room.pendingSpeakerIds.length) {
+            await updateRoom(input.owner, input.roomId, { pendingSpeakerIds: [] });
+          }
+        });
+        for (const message of saved) send({ type: "message", message });
+        send({ type: "done", messages: saved });
       } catch (error) {
-        send({ type: "error", error: error instanceof Error ? error.message : "生成失败" });
+        send({ type: "error", error: explainLlmError(error) });
       } finally {
         controller.close();
       }
     },
   });
-
   return new Response(stream, {
     headers: {
       "content-type": "text/event-stream; charset=utf-8",
@@ -110,24 +311,16 @@ export async function organizeMemory(owner: string, roomId: string): Promise<{
   const bundle = await getRoomBundle(owner, roomId);
   if (!bundle) throw new Error("剧组不存在");
   const settings = await getSettings(owner);
-  const prompt = compileDirectorPrompt({
-    script: bundle.script,
-    room: bundle.room,
-    characters: bundle.characters,
-    relationships: bundle.relationships,
-    focusNames: [],
-    mode: "memory",
-  });
   let raw = "";
   if (!settings.apiKey) {
     raw = JSON.stringify({
-      events: bundle.room.memoryEvents || "夜宴开场，各方试探尚未挑明。",
-      relations: bundle.relationships.map((r) => `${r.label}：${r.attitude}`).join("\n"),
-      foreshadow: bundle.room.memoryForeshadow || "粮道图与勘合印仍是暗线。",
+      events: bundle.room.memoryEvents,
+      relations: bundle.relationships.map((rel) => `${rel.label}：${rel.attitude}`).join("\n"),
+      foreshadow: bundle.room.memoryForeshadow,
       relationships: [],
     });
   } else {
-    raw = await streamLlm(
+    raw = await completeLlm(
       {
         baseUrl: settings.baseUrl,
         apiKey: settings.apiKey,
@@ -136,15 +329,16 @@ export async function organizeMemory(owner: string, roomId: string): Promise<{
         maxTokens: Math.min(settings.maxTokens, 1800),
       },
       [
-        { role: "system", content: prompt },
+        {
+          role: "system",
+          content:
+            '你是记忆整理员。只输出 JSON：{"events":"...","relations":"...","foreshadow":"...","relationships":[{"from":"角色名或女主名","to":"角色名或女主名","type":"love|trust|hostile|secret","label":"短标签","attitude":"当前态度"}]}。不要写故事，不要替小志补心理。',
+        },
         {
           role: "user",
-          content: recentTranscript(bundle.messages, 30)
-            .map((m) => `${m.role === "user" ? "用户" : "导演"}：${m.content}`)
-            .join("\n\n"),
+          content: historyForDirector(recentTranscript(bundle.messages, 30)),
         },
       ],
-      () => undefined,
     );
   }
   const parsed = parseMemory(raw);
@@ -177,8 +371,8 @@ export async function organizeMemory(owner: string, roomId: string): Promise<{
 function resolvePerson(name: string, heroineName: string, characters: Character[]): string {
   const trimmed = name.trim();
   if (!trimmed) return "";
-  if (trimmed === "heroine" || trimmed === "女主" || trimmed === heroineName) return "heroine";
-  return characters.find((c) => c.name === trimmed)?.id ?? "";
+  if (trimmed === "heroine" || trimmed === "女主" || trimmed === "小志" || trimmed === heroineName) return "heroine";
+  return characters.find((character) => character.name === trimmed)?.id ?? "";
 }
 
 function parseMemory(raw: string): {
@@ -208,11 +402,6 @@ function parseMemory(raw: string): {
       })),
     };
   } catch {
-    return {
-      events: cleaned.slice(0, 4000),
-      relations: "",
-      foreshadow: "",
-      relationships: [],
-    };
+    return { events: cleaned.slice(0, 4000), relations: "", foreshadow: "", relationships: [] };
   }
 }

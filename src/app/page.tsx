@@ -1,5 +1,5 @@
-import { TheaterApp } from "@/components/TheaterApp";
+import { GardenApp } from "@/components/GardenApp";
 
 export default function Home() {
-  return <TheaterApp />;
+  return <GardenApp />;
 }

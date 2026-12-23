@@ -7,10 +7,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const viewer = await requireViewer(request);
   if (viewer instanceof Response) return viewer;
   const { id } = await context.params;
-  const body = (await request.json().catch(() => ({}))) as { messageId?: string };
-  if (!body.messageId) return bad("请选择回退节点");
-  await rewindFrom(viewer.sub, id, body.messageId, true);
   const bundle = await getRoomBundle(viewer.sub, id);
   if (!bundle) return bad("剧组不存在", 404);
-  return json(bundle);
+  const body = (await request.json().catch(() => null)) as { messageId?: unknown } | null;
+  if (!body || typeof body.messageId !== "string") return bad("请选择回退节点");
+  if (!bundle.messages.some((message) => message.id === body.messageId)) return bad("消息不存在", 404);
+  await rewindFrom(viewer.sub, id, body.messageId, true);
+  return json(await getRoomBundle(viewer.sub, id));
 }

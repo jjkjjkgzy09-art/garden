@@ -77,7 +77,21 @@ export function mapRoom(row: Record<string, unknown>): Room {
     heroineAvatar: String(row.heroine_avatar ?? ""),
     worldbuilding: String(row.worldbuilding ?? ""),
     writingStyle: String(row.writing_style ?? ""),
+    pendingSpeakerIds: parseIds(row.pending_speaker_ids),
   };
+}
+
+function parseIds(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 export function mapRelationship(row: Record<string, unknown>): Relationship {
@@ -96,11 +110,26 @@ export function mapRelationship(row: Record<string, unknown>): Relationship {
 
 export function mapMessage(row: Record<string, unknown>): Message {
   const role = String(row.role);
+  const kindRaw = String(row.kind ?? "");
+  const kind =
+    kindRaw === "user" || kindRaw === "speech" || kindRaw === "director" || kindRaw === "notice" || kindRaw === "opening"
+      ? kindRaw
+      : role === "user"
+        ? "user"
+        : role === "system"
+          ? "notice"
+          : "director";
   return {
     id: String(row.id),
     roomId: String(row.room_id),
     role: role === "assistant" || role === "system" ? role : "user",
     content: String(row.content ?? ""),
     createdAt: iso(row.created_at),
+    speakerId: String(row.speaker_id ?? ""),
+    speakerName: String(row.speaker_name ?? ""),
+    presentCharacterIds: parseIds(row.present_character_ids),
+    innerThoughts: String(row.inner_thoughts ?? ""),
+    kind,
+    clientMessageId: String(row.client_message_id ?? ""),
   };
 }

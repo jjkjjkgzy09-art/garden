@@ -18,6 +18,34 @@ export function mediaUrl(id: string): string {
   return `${MEDIA_PREFIX}${id}`;
 }
 
+export function decodeImage(bytes: Uint8Array): string | null {
+  const mime = sniffImage(bytes);
+  if (!mime) return null;
+  if (mime === "image/png") {
+    if (bytes.length < 24) return null;
+    const width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    const height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (width < 1 || height < 1 || width > 8000 || height > 8000) return null;
+  }
+  if (mime === "image/jpeg") {
+    if (bytes.length < 20) return null;
+    let foundSof = false;
+    for (let i = 2; i < bytes.length - 8; i += 1) {
+      if (bytes[i] === 0xff && (bytes[i + 1] === 0xc0 || bytes[i + 1] === 0xc2)) {
+        const height = (bytes[i + 5] << 8) | bytes[i + 6];
+        const width = (bytes[i + 7] << 8) | bytes[i + 8];
+        if (width < 1 || height < 1 || width > 8000 || height > 8000) return null;
+        foundSof = true;
+        break;
+      }
+    }
+    if (!foundSof) return null;
+  }
+  if (mime === "image/gif" && bytes.length < 10) return null;
+  if (mime === "image/webp" && bytes.length < 16) return null;
+  return mime;
+}
+
 export function sniffImage(bytes: Uint8Array): string | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (

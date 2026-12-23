@@ -60,7 +60,10 @@ export type Room = RoomSummary & {
   heroineAvatar: string;
   worldbuilding: string;
   writingStyle: string;
+  pendingSpeakerIds: string[];
 };
+
+export type MessageKind = "user" | "speech" | "director" | "notice" | "opening";
 
 export type Message = {
   id: string;
@@ -68,6 +71,12 @@ export type Message = {
   role: "user" | "assistant" | "system";
   content: string;
   createdAt: string;
+  speakerId: string;
+  speakerName: string;
+  presentCharacterIds: string[];
+  innerThoughts: string;
+  kind: MessageKind;
+  clientMessageId: string;
 };
 
 export type SettingsPublic = {

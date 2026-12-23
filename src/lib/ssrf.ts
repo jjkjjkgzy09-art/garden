@@ -5,15 +5,17 @@ function ipv4ToInt(ip: string): number {
   return ip.split(".").reduce((acc, part) => (acc << 8) + Number(part), 0) >>> 0;
 }
 
-function isPrivateIp(ip: string): boolean {
-  if (ip === "::1" || ip === "0.0.0.0") return true;
-  if (ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("::ffff:")) {
-    const mapped = ip.startsWith("::ffff:") ? ip.slice(7) : "";
-    if (mapped && isIP(mapped) === 4) return isPrivateIp(mapped);
-    if (!mapped) return true;
+export function isPrivateIp(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (normalized === "::1" || normalized === "0.0.0.0" || normalized === "::") return true;
+  if (normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
+  if (normalized.startsWith("::ffff:")) {
+    const mapped = normalized.slice(7);
+    if (isIP(mapped) === 4) return isPrivateIp(mapped);
+    return true;
   }
-  if (isIP(ip) !== 4) return false;
-  const n = ipv4ToInt(ip);
+  if (isIP(normalized) !== 4) return isIP(normalized) === 6 ? false : true;
+  const n = ipv4ToInt(normalized);
   const ranges: Array<[number, number]> = [
     [ipv4ToInt("0.0.0.0"), ipv4ToInt("0.255.255.255")],
     [ipv4ToInt("10.0.0.0"), ipv4ToInt("10.255.255.255")],
@@ -26,7 +28,7 @@ function isPrivateIp(ip: string): boolean {
   return ranges.some(([start, end]) => n >= start && n <= end);
 }
 
-export async function assertSafeHttpsUrl(raw: string): Promise<URL> {
+export async function resolvePublicHost(raw: string): Promise<{ url: URL; address: string }> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -41,12 +43,16 @@ export async function assertSafeHttpsUrl(raw: string): Promise<URL> {
   }
   if (isIP(host)) {
     if (isPrivateIp(host)) throw new Error("接口地址不可指向内网");
-    return url;
+    return { url, address: host };
   }
   const records = await lookup(host, { all: true });
   if (records.length === 0) throw new Error("接口地址无法解析");
   for (const record of records) {
     if (isPrivateIp(record.address)) throw new Error("接口地址不可指向内网");
   }
-  return url;
+  return { url, address: records[0].address };
+}
+
+export async function assertSafeHttpsUrl(raw: string): Promise<URL> {
+  return (await resolvePublicHost(raw)).url;
 }
